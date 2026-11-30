@@ -28,6 +28,10 @@
     sock_file
     ssh_agent_forward_socket_t)
 
+; Allow systemd-tmpfiles to create and configure the runtime directory at boot.
+(allow systemd_tmpfiles_t ssh_agent_forward_dir_t
+    (dir (create getattr setattr)))
+
 ; ============================================================
 ; SELinux login role
 ; ============================================================
