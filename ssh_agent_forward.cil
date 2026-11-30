@@ -73,7 +73,7 @@
 ; Create and replace sockets in the dedicated runtime directory
 (allow ssh_agent_forward_t ssh_agent_forward_dir_t
     (dir (search write add_name remove_name)))
-    
+
 (allow ssh_agent_forward_t ssh_agent_forward_socket_t
     (sock_file (create unlink)))
 
@@ -117,10 +117,3 @@
 
 (allow ssh_agent_forward_t self
     (netlink_audit_socket (create read write nlmsg_relay)))
-
-; ============================================================
-; Policy development
-; ============================================================
-
-; Uncomment only during policy development
-; (typepermissive ssh_agent_forward_t)
