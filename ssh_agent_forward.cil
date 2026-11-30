@@ -1,0 +1,126 @@
+; ============================================================
+; Process domain
+; ============================================================
+
+(type ssh_agent_forward_t)
+(typeattributeset domain (ssh_agent_forward_t))
+(typeattributeset process_user_target (ssh_agent_forward_t))
+
+; ============================================================
+; Runtime directory and socket types
+; ============================================================
+
+(type ssh_agent_forward_dir_t)
+(typeattributeset file_type (ssh_agent_forward_dir_t))
+(roletype object_r ssh_agent_forward_dir_t)
+
+(type ssh_agent_forward_socket_t)
+(typeattributeset file_type (ssh_agent_forward_socket_t))
+(roletype object_r ssh_agent_forward_socket_t)
+
+; Dedicated runtime directory labelling
+(filecon "/run/ssh-agent-forward" dir
+    (system_u object_r ssh_agent_forward_dir_t ((s0) (s0))))
+
+; Automatically label sockets created by the forwarding process
+(typetransition ssh_agent_forward_t
+    ssh_agent_forward_dir_t
+    sock_file
+    ssh_agent_forward_socket_t)
+
+; ============================================================
+; SELinux login role
+; ============================================================
+
+(role ssh_agent_forward_r)
+(roletype ssh_agent_forward_r ssh_agent_forward_t)
+(userrole unconfined_u ssh_agent_forward_r)
+(roleallow system_r ssh_agent_forward_r)
+
+; SSH login context selection, transition and session management
+(allow sshd_session_t ssh_agent_forward_t
+    (process (transition dyntransition getattr signal signull sigstop)))
+
+; Permit PAM to validate the requested forwarding context
+; MLS/MCS range containment constraints remain enforced
+(allow unconfined_t ssh_agent_forward_t
+    (context (contains)))
+
+; ============================================================
+; SSH session management
+; ============================================================
+
+; SSH session keyring management
+(allow sshd_session_t ssh_agent_forward_t
+    (key (create write)))
+
+; Access the inherited SSH transport socket
+(allow ssh_agent_forward_t sshd_t
+    (tcp_socket (getattr getopt setopt read write)))
+
+; Communicate with the parent SSH session
+(allow ssh_agent_forward_t sshd_session_t
+    (unix_dgram_socket (write)))
+
+; Communicate with the parent SSH session over a stream socket
+(allow ssh_agent_forward_t sshd_session_t
+    (unix_stream_socket (read write)))
+
+; ============================================================
+; Forwarding socket management
+; ============================================================
+
+; Create and replace sockets in the dedicated runtime directory
+(allow ssh_agent_forward_t ssh_agent_forward_dir_t
+    (dir (search write add_name remove_name)))
+    
+(allow ssh_agent_forward_t ssh_agent_forward_socket_t
+    (sock_file (create unlink)))
+
+; ============================================================
+; Container access
+; ============================================================
+
+; Permit containers to access explicitly mounted sockets
+(allow container_t ssh_agent_forward_socket_t
+    (sock_file (getattr write)))
+
+; Permit containers to connect to the forwarding endpoint
+(allow container_t ssh_agent_forward_t
+    (unix_stream_socket (connectto)))
+
+; ============================================================
+; System logging
+; ============================================================
+
+(allow ssh_agent_forward_t devlog_t
+    (lnk_file (getattr read)))
+
+(allow ssh_agent_forward_t devlog_t
+    (sock_file (write)))
+
+(allow ssh_agent_forward_t init_var_run_t
+    (dir (search)))
+
+(allow ssh_agent_forward_t syslogd_var_run_t
+    (dir (search)))
+
+(allow ssh_agent_forward_t self
+    (unix_dgram_socket (create connect write)))
+
+(allow ssh_agent_forward_t kernel_t
+    (unix_dgram_socket (sendto)))
+
+; ============================================================
+; Security audit logging
+; ============================================================
+
+(allow ssh_agent_forward_t self
+    (netlink_audit_socket (create read write nlmsg_relay)))
+
+; ============================================================
+; Policy development
+; ============================================================
+
+; Uncomment only during policy development
+; (typepermissive ssh_agent_forward_t)
