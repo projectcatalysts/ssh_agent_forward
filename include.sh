@@ -6,21 +6,37 @@
 
 # Execute a privileged VM-side script with the supplied configuration.
 # The first argument is the VM script filename; remaining arguments
-# select the optional Podman machine.
+# select the operation mode and optional Podman machine.
 # A subshell isolates the operation's variables and EXIT cleanup trap.
 execute_vm_script() (
     local script_name=$1
     shift
 
     local base config_dir vm_script vm_include stage file
+    local mode=default machine= arg option usage
     local -a config_files ssh_cmd
     base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
-    # Validate command-line arguments.
-    if (( $# > 1 )); then
-        echo "Usage: $0 [machine-name]" >&2
-        exit 2
-    fi
+    # Compatibility is an explicit opt-in, never inferred from VM versions.
+    case "$script_name" in
+        vm-install.sh) option=--compat ;;
+        vm-uninstall.sh) option=--compat-only ;;
+        *) echo "Unknown VM operation: $script_name" >&2; exit 2 ;;
+    esac
+    usage="Usage: $0 [$option] [machine-name]"
+    for arg in "$@"; do
+        case "$arg" in
+            "$option")
+                [[ $mode == default ]] || { echo "$usage" >&2; exit 2; }
+                mode=${arg#--}
+                ;;
+            -*|'') echo "$usage" >&2; exit 2 ;;
+            *)
+                [[ -z $machine ]] || { echo "$usage" >&2; exit 2; }
+                machine=$arg
+                ;;
+        esac
+    done
 
     # Resolve configuration paths relative to the host scripts.
     config_dir="$base/vm/config"
@@ -30,6 +46,7 @@ execute_vm_script() (
     # Identify the configuration files required by the VM-side operation.
     config_files=(
         ssh_agent_forward.cil
+        ssh_agent_forward_compat.cil
         90-ssh-agent-forward.conf
         ssh-agent-forward.tmpfiles.conf
     )
@@ -62,8 +79,8 @@ execute_vm_script() (
     # Construct the SSH command as an array to preserve argument boundaries.
     # Include the machine name if explicitly supplied.
     ssh_cmd=(podman machine ssh)
-    if (( $# == 1 )); then
-        ssh_cmd+=("$1")
+    if [[ -n $machine ]]; then
+        ssh_cmd+=("$machine")
     fi
 
     # Create a private temporary directory inside the VM to stage the
@@ -92,12 +109,12 @@ execute_vm_script() (
     done
 
     # Stream the VM-side script directly into Bash running as root
-    # inside the VM. Pass the staging directory as its first argument.
+    # inside the VM. Pass the staging directory and operation mode.
     #
     # sudo -n prevents an interactive password prompt.
     # bash -s instructs Bash to read the script from standard input.
     # -- separates Bash options from the script's positional arguments.
     # Stream shared definitions first, then the selected operation.
     { cat "$vm_include" && printf '\n' && cat "$vm_script"; } |
-        "${ssh_cmd[@]}" "sudo -n /bin/bash -s -- '$stage'"
+        "${ssh_cmd[@]}" "sudo -n /bin/bash -s -- '$stage' '$mode'"
 )

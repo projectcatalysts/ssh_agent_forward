@@ -6,7 +6,7 @@ Securely expose a macOS SSH agent to Linux containers running in a Podman machin
 
 On macOS, Podman runs Linux containers inside a virtual machine. A Unix domain socket belonging to an SSH agent on macOS cannot simply be bind-mounted into a container through the VM's shared filesystem.
 
-This solution uses OpenSSH remote Unix domain socket forwarding to bridge that boundary. A dedicated SELinux domain confines the forwarding process inside the VM, while Podman's existing container security configuration remains in place.
+This solution uses OpenSSH remote Unix domain socket forwarding to bridge that boundary. In normal mode, a dedicated SELinux domain confines the forwarding process inside the VM, while Podman's existing container security configuration remains in place. An optional compatibility mode is described below.
 
 ## Architecture
 
@@ -26,7 +26,7 @@ macOS                          Podman Linux VM
 
 The SSH client establishes a remote Unix domain socket listener within the VM. Requests from the container are forwarded over the SSH connection to the macOS agent. The agent performs cryptographic operations locally; private keys are not transferred.
 
-## Security model
+## Security model (normal mode)
 
 - SELinux remains enforcing, including for the dedicated forwarding domain.
 - The forwarding process uses the selectable role `ssh_agent_forward_r` and domain `ssh_agent_forward_t`.
@@ -46,7 +46,7 @@ The SSHD setting `StreamLocalBindUnlink yes` applies globally in the VM. It perm
 - Working `podman machine ssh` access with non-interactive `sudo`.
 - A running macOS SSH agent with `SSH_AUTH_SOCK` set.
 
-Validated on the Fedora CoreOS Podman environment using Fedora 43 SELinux policy and OpenSSH 10.0p1, including an AMD64 Linux container on the macOS host. Other VM images and policy versions have not been validated.
+Validated on the Fedora CoreOS Podman environment using Fedora 43 SELinux policy and OpenSSH 10.0p1, including an AMD64 Linux container on the macOS host. An explicitly selected compatibility mode has also been functionally tested on Fedora 45 (see below). Other VM images and policy versions have not been validated.
 
 ## Installation
 
@@ -80,6 +80,69 @@ Expected: `Enforcing`, a directory owned by `core:core` with mode `0700` and con
 
 The runtime directory is automatically recreated at VM startup by systemd-tmpfiles. The policy grants the tmpfiles domain the permissions required to create and configure it.
 
+## Optional Fedora 45 compatibility mode
+
+On the tested Fedora 45 Podman VM (OpenSSH `10.5p1-1.fc45.aarch64`,
+SELinux targeted policy `45.24-1.fc45.noarch`), OpenSSH accepted the
+role-qualified username but the forwarding process remained in
+`sshd_session_t` instead of transitioning to `ssh_agent_forward_t`.
+The normal forwarding policy alone did not work in that environment.
+
+If affected, explicitly opt in:
+
+```sh
+./install.sh --compat
+# Or target a specific VM:
+./install.sh --compat podman-machine-default
+```
+
+This installs the unchanged base policy and a separate priority 400
+`ssh_agent_forward_compat` module. The latter adds four policy statements:
+permissions for `sshd_session_t` to manage forwarding sockets, automatic
+socket labelling in the forwarding directory, and permission for
+`container_t` to connect to `sshd_session_t` Unix stream sockets.
+No client-side changes, additional daemon or disabled container labelling
+are required. Repeated installation validates both policies; a normal
+installation refuses to silently retain an installed compatibility module.
+
+**Security trade-off:** this mode does not restore the dedicated forwarding
+process confinement. On the tested VM, `sshd_session_t` and `sshd_auth_t`
+were permissive even though SELinux was globally enforcing. The `connectto`
+permission is domain-wide, not restricted to the forwarding directory;
+other accessible SSH session sockets may therefore be affected, subject to
+filesystem, SELinux and other access controls. The normal-mode restrictions
+on the forwarding process (including shell and home-directory access) must
+not be assumed in this mode. Use only where these residual risks are accepted.
+
+Mount only an individual, uniquely named socket into a trusted container.
+Although the tested container could not enumerate the forwarding directory,
+it could access a known socket name when the entire directory was mounted.
+Nomination relies on selective bind mounting, not secrecy of socket names or
+per-container SELinux isolation. Do not mount the entire directory.
+
+The four policy statements were manually tested on 16 December 2026:
+normal container labelling, automatic socket labelling, agent enumeration,
+cryptographic signing and verification, denial without a socket mount,
+and loss of agent access after disconnect (stale socket files remained).
+MIXT's existing Cryptage build also compiled and archived all eight target
+variants. Release tagging stopped because the repository was not clean.
+Concurrent independent agents and the packaged compatibility installer
+have not yet been validated; this is not a comprehensive security audit.
+
+To retire the workaround, stop forwarding connections and containers using
+them, then run:
+
+```sh
+./uninstall.sh --compat-only
+# Or target a specific VM:
+./uninstall.sh --compat-only podman-machine-default
+```
+
+This removes only the compatibility policy, retaining all normal-mode
+configuration. Revalidate the actual SSH process context and normal
+forwarding behaviour after an OpenSSH or policy update before relying on
+restored confinement. Full uninstallation removes both modules.
+
 ## Usage
 
 ### 1. Discover the SSH connection parameters
@@ -108,7 +171,7 @@ ssh -i "$identity_path" \
     -N 127.0.0.1
 ```
 
-The role-qualified username selects the dedicated SELinux context. No explicit MCS categories are needed. Use a trusted SSH host key; do not disable host-key verification. Keep the connection running for the duration of the workload. Note the value of `remote_socket` for use in the next terminal (or export it before launching a managed workload).
+The role-qualified username requests the dedicated SELinux context. In normal mode verify that the process actually transitions; compatibility mode does not guarantee this. No explicit MCS categories are needed. Use a trusted SSH host key; do not disable host-key verification. Keep the connection running for the duration of the workload. Note the value of `remote_socket` for use in the next terminal (or export it before launching a managed workload).
 
 ### 3. Run a container with the forwarded agent
 
@@ -157,7 +220,7 @@ Terminate all forwarding connections and containers using the sockets, then run:
 
 Optionally supply the Podman machine name as for installation.
 
-The uninstaller checks for active forwarding processes and sockets, verifies managed configuration against the supplied files, removes only the forwarding-specific context mappings and drop-ins, removes validated stale sockets and the runtime directory, and finally removes the SELinux module.
+The uninstaller checks for active forwarding processes and sockets, verifies managed configuration against the supplied files, removes only the forwarding-specific context mappings and drop-ins, removes validated stale sockets and the runtime directory, and finally removes the SELinux module(s), including the compatibility module if installed.
 
 The following message from libsemanage is normal when the only installed version of the module is removed:
 
@@ -179,6 +242,7 @@ ssh_agent_forward/
 └── vm/
     ├── config/
     │   ├── ssh_agent_forward.cil
+    │   ├── ssh_agent_forward_compat.cil
     │   ├── 90-ssh-agent-forward.conf
     │   └── ssh-agent-forward.tmpfiles.conf
     └── install/
@@ -194,6 +258,7 @@ The host scripts share staging and SSH orchestration in `include.sh`. The VM scr
 | Component | Location or identifier |
 | --- | --- |
 | SELinux module | `ssh_agent_forward` (priority 400) |
+| Optional compatibility module | `ssh_agent_forward_compat` (priority 400) |
 | Login context mapping | `/etc/selinux/targeted/contexts/users/unconfined_u` |
 | Role default type | `/etc/selinux/targeted/contexts/default_type` |
 | SSHD drop-in | `/etc/ssh/sshd_config.d/90-ssh-agent-forward.conf` |
@@ -227,7 +292,7 @@ Check for active or stale sockets and use a fresh unique path when testing. If t
 
 ## MIXT integration
 
-This configuration is independent of MIXT. The intended MIXT integration is for `SSHAgent` to own the optional forwarding tunnel and expose the VM-side socket path through `SSHAgent.ListenAddress` when forwarding is configured. Native Linux consumers continue to use the local agent socket. This integration is separate from the VM configuration and has not yet been implemented.
+This configuration is independent of MIXT. The intended MIXT integration is for `SSHAgent` to own the optional forwarding tunnel and expose the VM-side socket path through `SSHAgent.ListenAddress` when forwarding is configured. Native Linux consumers continue to use the local agent socket. This integration is separate from the VM configuration. The existing MIXT integration was functionally exercised with the manually installed compatibility module on 16 December 2026.
 
 ## Licence
 

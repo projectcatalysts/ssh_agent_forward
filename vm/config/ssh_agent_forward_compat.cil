@@ -1,0 +1,17 @@
+; Temporary compatibility with Fedora's changed OpenSSH
+; SELinux session context behaviour.
+; Requires ssh_agent_forward. This does not restore process confinement.
+
+(allow sshd_session_t ssh_agent_forward_dir_t
+    (dir (search write add_name remove_name)))
+
+(allow sshd_session_t ssh_agent_forward_socket_t
+    (sock_file (create unlink)))
+
+(typetransition sshd_session_t
+    ssh_agent_forward_dir_t
+    sock_file
+    ssh_agent_forward_socket_t)
+
+(allow container_t sshd_session_t
+    (unix_stream_socket (connectto)))

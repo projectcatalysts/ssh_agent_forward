@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Install SSH agent forwarding configuration in a running Podman VM.
-# Usage: ./install.sh [machine-name]
+# Usage: ./install.sh [--compat] [machine-name]
 # If no machine name is supplied, use Podman's default machine.
 
 base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

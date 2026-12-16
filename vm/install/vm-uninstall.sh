@@ -4,6 +4,11 @@ set -euo pipefail
 # Remove the SSH agent forwarding configuration installed by install.sh.
 # Runs as root inside the Podman VM; argument 1 is the staging directory.
 stage=$1
+mode=${2:-default}
+case "$mode" in
+    default|compat-only) ;;
+    *) fail "Invalid uninstallation mode: $mode" ;;
+esac
 
 # Common definitions are supplied by the host before this script.
 validate_environment ps ss rmdir
@@ -73,7 +78,22 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 prepare_configuration
-validate_policy
+validate_policies
+
+# Remove the optional policy independently, leaving the original
+# policy, context mappings, configuration and runtime directory intact.
+if [[ $mode == compat-only ]]; then
+    if (( had_compat )); then
+        check_idle
+        semodule -X 400 -r "$compat_module"
+        committed=1
+        printf '\nSSH agent forwarding compatibility policy removed.\n'
+    else
+        committed=1
+        printf '\nSSH agent forwarding compatibility policy is not installed.\n'
+    fi
+    exit 0
+fi
 
 # Only remove a directory with the expected ownership and label.
 # Accept stale forwarding sockets, but refuse unknown files or labels.
@@ -160,12 +180,20 @@ if [[ -d "$runtime" ]]; then
     removed_runtime=1
 fi
 
-# Remove the policy last, after its context mappings and runtime objects.
+# Remove both policies last, dependent module first, in one semodule
+# transaction so failure cannot leave only part of the policy removed.
 # A successful policy removal is the commit point of the uninstallation.
+remove_args=()
+if (( had_compat )); then
+    remove_args+=(-r "$compat_module")
+fi
 if (( had_module )); then
-    echo 'Removing SELinux policy module...'
+    remove_args+=(-r "$module")
+fi
+if (( ${#remove_args[@]} )); then
+    echo 'Removing SELinux policy module(s)...'
     echo 'Note: The libsemanage message about removing the last module is normal.'
-    semodule -X 400 -r "$module"
+    semodule -X 400 "${remove_args[@]}"
 fi
 
 committed=1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 # Install the SSH agent forwarding policy and associated configuration
 # within the Podman VM.
@@ -9,6 +9,11 @@ set -euo pipefail
 # the configuration files transferred from the host.
 
 stage=$1
+mode=${2:-default}
+case "$mode" in
+    default|compat) ;;
+    *) fail "Invalid installation mode: $mode" ;;
+esac
 
 # Common definitions are supplied by the host before this script.
 validate_environment systemd-tmpfiles rmdir
@@ -18,7 +23,26 @@ validate_runtime
 work=$(mktemp -d /tmp/ssh-agent-forward-install.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 prepare_configuration
-validate_policy
+validate_policies
+
+# Never silently retain a weakened policy on an ordinary installation.
+if (( had_compat )) && [[ $mode != compat ]]; then
+    fail 'Compatibility policy already installed; use --compat to retain it or uninstall.sh --compat-only to remove it'
+fi
+if [[ $mode == compat ]]; then
+    cat >&2 <<'EOF'
+WARNING: Compatibility mode enabled.
+
+OpenSSH's dedicated SELinux forwarding domain transition
+is not restored by this workaround.
+
+This mode additionally permits container_t to connect to
+sshd_session_t Unix stream sockets, subject to other
+applicable access controls.
+
+Use only where these security limitations are acceptable.
+EOF
+fi
 
 # ============================================================
 # Prepare SELinux context mappings
@@ -91,6 +115,7 @@ backup_contexts
 new_sshd=0
 new_tmp=0
 new_module=0
+new_compat=0
 changed_users=0
 changed_defaults=0
 
@@ -103,7 +128,12 @@ had_runtime=0
 # Disable the ERR trap and automatic termination during rollback so that
 # failure of one rollback operation does not prevent subsequent attempts.
 rollback() {
-    local rc=$?
+    local rc=$1
+    local line=$2
+    local command=$3
+
+    printf 'Installation failed at line %s (exit status %s): %s\n' \
+        "$line" "$rc" "$command" >&2
 
     trap - ERR
     set +e
@@ -134,7 +164,10 @@ rollback() {
         rmdir -- "$runtime" 2>/dev/null
     fi
 
-    # Remove the SELinux policy only if installed by this invocation.
+    # Remove only policy installed by this invocation, in dependency order.
+    if (( new_compat )); then
+        semodule -X 400 -r "$compat_module"
+    fi
     if (( new_module )); then
         semodule -X 400 -r "$module"
     fi
@@ -146,15 +179,14 @@ rollback() {
     fi
 
     echo 'Check the VM configuration if any rollback command failed.' >&2
-
+ƒ
     # Preserve the exit status of the original installation failure.
     exit "$rc"
 }
 
 # All subsequent installation operations may modify the VM.
 # Activate the rollback mechanism before making these changes.
-trap rollback ERR
-
+trap 'rollback "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 # ============================================================
 # Install SELinux policy
@@ -170,6 +202,13 @@ if (( ! had_module )); then
     echo 'Installing SELinux policy...'
     semodule -X 400 -i "$work/$module.cil"
     new_module=1
+fi
+
+# The compatibility module depends on the base policy's types.
+if [[ $mode == compat ]] && (( ! had_compat )); then
+    echo 'Installing optional SELinux compatibility policy...'
+    semodule -X 400 -i "$work/$compat_module.cil"
+    new_compat=1
 fi
 
 
@@ -233,9 +272,9 @@ sshd -t
 # by another configuration file.
 sshd -T > "$work/sshd.effective"
 
-grep -qx 'streamlocalbindunlink yes' "$work/sshd.effective"
+grep -qix 'streamlocalbindunlink yes' "$work/sshd.effective"
 
-grep -Eq '^allowstreamlocalforwarding (yes|all|remote)$' \
+grep -Eiq '^allowstreamlocalforwarding (yes|all|remote)$' \
     "$work/sshd.effective"
 
 # Reload SSHD to activate the configuration without restarting
@@ -262,4 +301,7 @@ systemctl reload sshd
 trap - ERR
 
 printf '\nSSH agent forwarding installed.\n'
+if [[ $mode == compat ]]; then
+    echo 'Compatibility mode enabled; dedicated SSH process confinement is not assured.'
+fi
 ls -ldZ "$runtime"

@@ -5,6 +5,7 @@
 
 # SELinux policy module and role identifiers.
 module=ssh_agent_forward
+compat_module=ssh_agent_forward_compat
 role=ssh_agent_forward_r
 
 # Existing SELinux configuration files that need to be extended.
@@ -83,7 +84,7 @@ validate_environment() {
 # Call only after creating work and registering the operation's cleanup trap.
 prepare_configuration() {
     local file
-    for file in ssh_agent_forward.cil 90-ssh-agent-forward.conf ssh-agent-forward.tmpfiles.conf; do
+    for file in "$module.cil" "$compat_module.cil" 90-ssh-agent-forward.conf ssh-agent-forward.tmpfiles.conf; do
         install -m 0600 "$stage/$file" "$work/$file"
     done
     check_dropin "$work/90-ssh-agent-forward.conf" "$sshd_conf"
@@ -91,9 +92,10 @@ prepare_configuration() {
 }
 
 # Reject unexpected policy priorities or a different installed policy.
-# Set had_module for the calling operation; keep the extracted CIL in work.
+# Set had_module for the requested module; keep the extracted CIL in work.
+# Use a local module identifier so the base module variable is preserved.
 validate_policy() {
-    semodule -lfull > "$work/modules"
+    local module=$1
 
     # The forwarding policy is managed at priority 400.
     #
@@ -105,7 +107,7 @@ validate_policy() {
         END { exit !found }
     ' "$work/modules"; then
 
-        fail 'Forwarding module exists at an unexpected priority'
+        fail "Module $module exists at an unexpected priority"
     fi
 
     # If the policy is already installed, extract its CIL representation
@@ -124,15 +126,26 @@ validate_policy() {
 
         (
             cd "$work"
-            mkdir old
+            mkdir -p old
             cd old
             semodule -X 400 --cil -E "$module"
         )
 
         [[ $(normalize "$work/old/$module.cil") == \
            $(normalize "$work/$module.cil") ]] ||
-            fail 'Installed forwarding policy differs from supplied policy; review before installation or removal'
+            fail "Installed policy $module differs from supplied policy; review before installation or removal"
     fi
+}
+
+# Validate both modules before modifying the VM, even in default mode.
+validate_policies() {
+    local base_present
+    semodule -lfull > "$work/modules"
+    validate_policy "$module"
+    base_present=$had_module
+    validate_policy "$compat_module"
+    had_compat=$had_module
+    had_module=$base_present
 }
 
 # Validate the runtime directory without modifying it. Uninstallation

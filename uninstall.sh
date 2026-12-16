@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Remove SSH agent forwarding configuration in a running Podman VM.
-# Usage: ./uninstall.sh [machine-name]
+# Usage: ./uninstall.sh [--compat-only] [machine-name]
 # If no machine name is supplied, use Podman's default machine.
 
 base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
